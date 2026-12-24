@@ -140,6 +140,7 @@ internal class AgentRuntimeRunExecutor(
                 ?.takeIf { it.source == AgentRuntimeWire.SCHEDULED_TASK_HANDOFF_SOURCE }
                 ?.let { AgentExternalArchivePayload.from(it.payload)?.adapterPayload }
                 ?.let(ScheduledTaskRunContext::fromAdapterPayload)
+            val lockedVirtualOnly = { scheduledRunContext?.requiresLockedVirtualDisplay(appContext) == true }
             val conversationId = uiPayload?.conversationId
                 ?.takeIf { it.isNotBlank() }
             memoryConversationId = conversationId
@@ -258,7 +259,8 @@ internal class AgentRuntimeRunExecutor(
                 },
                 beforeToolExecution = { toolName ->
                     val requiresAccessibility =
-                        AgentToolRequirements.requiresAccessibility(toolName)
+                        AgentToolRequirements.requiresAccessibility(toolName) ||
+                            (lockedVirtualOnly() && (toolName == "launch_app" || toolName == "open_uri"))
                     if (
                         !requiresAccessibility &&
                         !AgentOverlayVisibilityPolicy.requiresEntrySurfaceDismissal(toolName)
@@ -293,6 +295,7 @@ internal class AgentRuntimeRunExecutor(
                 runAvailableSkillIds = skillContext.installedSkills.mapTo(mutableSetOf()) { it.id },
                 pendingSkillConflict = pendingSkillConflict,
                 virtualDisplayEnabled = { currentPermissions().virtualDisplay },
+                lockedVirtualOnly = lockedVirtualOnly,
                 terminalExecutionContextOverride = effectiveTerminalContext,
             )
 

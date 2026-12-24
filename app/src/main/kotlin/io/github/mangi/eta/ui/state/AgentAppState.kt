@@ -53,6 +53,7 @@ import io.github.mangi.eta.data.repository.backup.EtaBackupSummary
 import io.github.mangi.eta.data.repository.ProviderRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import io.github.mangi.eta.ui.IncomingShareRequest
+import io.github.mangi.eta.ui.app.AgentSlashCommands
 import io.github.mangi.eta.ui.model.AgentChatHomeUiState
 import io.github.mangi.eta.ui.model.AgentChatMessageUi
 import io.github.mangi.eta.ui.model.AgentMessageUi
@@ -176,7 +177,7 @@ internal class AgentAppState(
         }
 
     var homeState by mutableStateOf(
-        selectedConversationId?.let(conversationsById::get) ?: emptyChatState(defaultReasoningEffort(null))
+        selectedConversationId?.let(conversationsById::get) ?: newChatState()
     )
         private set
 
@@ -362,7 +363,7 @@ internal class AgentAppState(
         }
         if (!homeState.isConversationLoaded) return
         val resolved = if (isUnboundBlankDraft() && !currentDraftReasoningCustomized) {
-            val effort = defaultReasoningEffort(currentReasoningCapabilities)
+            val effort = newChatReasoningEffort(currentReasoningCapabilities)
             homeState.copy(
                 thinkingEnabled = effort.enablesReasoning,
                 reasoningEffort = effort,
@@ -391,7 +392,9 @@ internal class AgentAppState(
     private fun observeDefaultReasoningPreferences() {
         val prefs = Prefs.localAgentPreferences() ?: return
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key != Prefs.Keys.AGENT_DEFAULT_REASONING_EFFORT) {
+            if (key != Prefs.Keys.AGENT_DEFAULT_REASONING_EFFORT &&
+                key != Prefs.Keys.NEW_CHAT_REASONING_EFFORT
+            ) {
                 return@OnSharedPreferenceChangeListener
             }
             scope.launch(Dispatchers.Main.immediate) {
@@ -407,7 +410,7 @@ internal class AgentAppState(
 
     private fun syncUnboundDraftDefaultReasoning() {
         if (!homeState.isConversationLoaded || !isUnboundBlankDraft() || currentDraftReasoningCustomized) return
-        val effort = defaultReasoningEffort(currentReasoningCapabilities)
+        val effort = newChatReasoningEffort(currentReasoningCapabilities)
         homeState = homeState.copy(
             thinkingEnabled = effort.enablesReasoning,
             reasoningEffort = effort,
@@ -1418,7 +1421,7 @@ internal class AgentAppState(
         currentDraftReasoningCustomized = false
         selectedConversationId = null
         draftProjectId = validProjectId
-        homeState = emptyChatState(defaultReasoningEffort())
+        homeState = newChatState()
         refreshConversationModel()
         conversationPaneState = conversationPaneState.copy(
             selectedConversationId = null,
@@ -1553,6 +1556,19 @@ internal class AgentAppState(
         }
         refreshConversationSummaries()
         persistConversations()
+    }
+
+    private fun newChatState(): AgentChatHomeUiState {
+        val prefs = Prefs.localAgentPreferences()
+        return emptyChatState(newChatReasoningEffort(null)).copy(
+            modelId = prefs?.getString(Prefs.Keys.NEW_CHAT_MODEL_ID, null)?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun newChatReasoningEffort(capabilities: ModelReasoningCapabilities?): ReasoningEffort {
+        val value = Prefs.localAgentPreferences()?.getString(Prefs.Keys.NEW_CHAT_REASONING_EFFORT, null)
+        val effort = ReasoningEffort.fromWireValue(value) ?: return defaultReasoningEffort(capabilities)
+        return capabilities?.normalize(effort) ?: effort
     }
 
     fun branchConversation(conversationId: String, messageId: String, draftText: String = homeState.input) {
@@ -1874,6 +1890,53 @@ internal class AgentAppState(
         }
     }
 
+    private fun tryHandleSlashCommand(prompt: String): Boolean {
+        val cmd = AgentSlashCommands.parse(prompt) ?: return false
+        updateCurrentConversation(homeState.copy(input = ""), updateTimestamp = false)
+        when (cmd.name) {
+            AgentSlashCommands.NEW, AgentSlashCommands.CLEAR -> {
+                createConversation()
+                Toast.makeText(appContext, "已新建会话", Toast.LENGTH_SHORT).show()
+            }
+            AgentSlashCommands.RENAME -> {
+                val convId = selectedConversationId
+                if (cmd.argument.isBlank() || convId.isNullOrBlank()) {
+                    Toast.makeText(appContext, "用法：/rename <新名称>", Toast.LENGTH_SHORT).show()
+                } else {
+                    renameConversation(convId, cmd.argument)
+                    Toast.makeText(appContext, "已重命名为「${cmd.argument}」", Toast.LENGTH_SHORT).show()
+                }
+            }
+            AgentSlashCommands.FLUID -> {
+                when (cmd.argument.lowercase()) {
+                    "off", "downgrade", "0", "false" -> {
+                        io.github.mangi.eta.agent.runtime.FluidNotificationPolicy.set(appContext, true)
+                        Toast.makeText(appContext, "流体云通知已降级为普通通知", Toast.LENGTH_SHORT).show()
+                    }
+                    "on", "1", "true" -> {
+                        io.github.mangi.eta.agent.runtime.FluidNotificationPolicy.set(appContext, false)
+                        Toast.makeText(appContext, "已恢复流体云实时通知", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        val downgraded = io.github.mangi.eta.agent.runtime.FluidNotificationPolicy.isDowngraded(appContext)
+                        val stateLabel = if (downgraded) "已降级（普通通知）" else "已开启（流体云）"
+                        Toast.makeText(appContext, "当前通知模式：$stateLabel（用法：/fluid on|off）", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            AgentSlashCommands.STATUS -> {
+                val msgCount = homeState.messages.size
+                val downgraded = io.github.mangi.eta.agent.runtime.FluidNotificationPolicy.isDowngraded(appContext)
+                val fluidLabel = if (downgraded) "普通通知" else "流体云"
+                Toast.makeText(appContext, "消息数：$msgCount · 通知模式：$fluidLabel", Toast.LENGTH_LONG).show()
+            }
+            AgentSlashCommands.HELP -> {
+                Toast.makeText(appContext, AgentSlashCommands.helpText(), Toast.LENGTH_LONG).show()
+            }
+        }
+        return true
+    }
+
     private fun submitOrQueueCurrentMessage(
         submittedText: String?,
         immediateInterrupt: Boolean,
@@ -1884,6 +1947,9 @@ internal class AgentAppState(
         val pendingImages = homeState.pendingImages
         val pendingFileReferences = homeState.pendingFileReferences
         if (prompt.isBlank() && pendingImages.isEmpty() && pendingFileReferences.isEmpty()) {
+            return
+        }
+        if (pendingImages.isEmpty() && pendingFileReferences.isEmpty() && tryHandleSlashCommand(prompt)) {
             return
         }
         if (!homeState.isStreaming) {
@@ -1947,7 +2013,9 @@ internal class AgentAppState(
         }
 
         val edit = homeState.messageEdit
-        if (edit == null && selectedConversationId?.isReadOnlyExternalArchiveConversation() == true) {
+        if (edit == null && selectedConversationId?.isExternalArchiveConversation() == true &&
+            !homeState.hasScheduledTaskRun()
+        ) {
             moveCurrentDraftToNewConversation()
         }
 
@@ -2111,7 +2179,7 @@ internal class AgentAppState(
         val nextAutoTitle = defaultConversationTitle(prompt, fileReferences)
         val hasPriorUserMessages = state.hasEarlierMessages || state.messages.any { it is UserMessageUi }
         val isInitialTurn = editBoundary == null &&
-            !conversationId.isReadOnlyExternalArchiveConversation() &&
+            !conversationId.isExternalArchiveConversation() &&
             if (roleplay == null) {
                 state.messages.isEmpty() && !state.hasEarlierMessages
             } else {
@@ -2880,7 +2948,7 @@ internal class AgentAppState(
     ) {
         if (conversationId in pendingConversationDeletes ||
             conversationId in manuallyRenamedConversationIds ||
-            conversationId.isReadOnlyExternalArchiveConversation()
+            conversationId.isExternalArchiveConversation()
         ) {
             pendingAutoTitleFallbacks.remove(conversationId)
             return
@@ -3190,8 +3258,13 @@ private fun AgentChatHomeUiState.canReplaceMessageWindowOf(saved: AgentChatHomeU
         messages === saved.messages && messageStartIndex == saved.messageStartIndex &&
         history === saved.history && journal === saved.journal && roleplayMessages == saved.roleplayMessages
 
-private fun String.isReadOnlyExternalArchiveConversation(): Boolean =
+private fun String.isExternalArchiveConversation(): Boolean =
     startsWith(AgentConversationIdentity.EXTERNAL_ARCHIVE_PREFIX)
+
+// 已归档的会话 ID 不含来源，使用持久化的运行 ID 识别旧定时任务及已挂载的运行。
+private fun AgentChatHomeUiState.hasScheduledTaskRun(): Boolean =
+    appliedRuntimeRunIds.any { it.startsWith(ScheduledTaskRunContext.RUN_ID_PREFIX) } ||
+        messages.any { it is UserMessageUi && it.id.startsWith("user-${ScheduledTaskRunContext.RUN_ID_PREFIX}") }
 
 private fun agentBooleanForUi(key: String): Boolean {
     return Prefs.isEnabled(key)

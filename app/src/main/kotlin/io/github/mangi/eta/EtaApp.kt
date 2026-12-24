@@ -30,6 +30,7 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
 
     override fun onCreate() {
         super.onCreate()
+        appContext = applicationContext
         AppStrings.init(this)
         Prefs.initLocal(this)
         if (!AppProcessPolicy.shouldInitializeFullRuntime(Application.getProcessName(), packageName)) {
@@ -63,6 +64,10 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
     }
 
     companion object {
+        @Volatile
+        var appContext: android.content.Context? = null
+            private set
+
         @Volatile
         var serviceInstance: XposedService? = null
             private set

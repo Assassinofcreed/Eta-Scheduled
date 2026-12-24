@@ -95,6 +95,7 @@ internal class AgentLocalTools(
     private val virtualDisplayEnabled: () -> Boolean = {
         Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED)
     },
+    private val lockedVirtualOnly: () -> Boolean = { false },
     private val isToolEnabled: (String) -> Boolean = {
         Prefs.isToolEnabled(it)
     },
@@ -159,6 +160,7 @@ internal class AgentLocalTools(
         setActiveDisplayId = { activeDisplayId = it },
         isClosed = closed::get,
         checkCancellation = ::checkCancellation,
+        lockedVirtualOnly = lockedVirtualOnly,
     )
     private val appLaunchTools = AppLaunchTools(
         logger = logger,
@@ -169,6 +171,7 @@ internal class AgentLocalTools(
         activeDisplayId = { activeDisplayId },
         setActiveDisplayId = { activeDisplayId = it },
         checkCancellation = ::checkCancellation,
+        lockedVirtualOnly = lockedVirtualOnly,
     )
     private val skillTools = AgentSkillTools(
         skillIndexService = skillIndexService,
@@ -297,7 +300,7 @@ internal class AgentLocalTools(
                 "swipe" -> guiTools.afterAction(guiTools.swipe(args))
                 "scroll" -> guiTools.afterAction(guiTools.scroll(args))
                 "scroll_element" -> guiTools.afterAction(guiTools.scrollElement(args))
-                "type_text" -> guiTools.afterAction(guiTools.typeText(args))
+                "type_text" -> guiTools.afterAction(guiTools.typeText(args), recoverTextTarget = true)
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
                 "input_text" -> guiTools.afterAction(guiTools.inputText(args))
                 "replace_text" -> guiTools.afterAction(guiTools.replaceText(args))
@@ -361,6 +364,9 @@ internal class AgentLocalTools(
                 return JSONObject(errorResult("TOOL_DISABLED", "工具 $toolName 已在工具列表中关闭，本次未执行"))
             }
             deviceToolPermissionError(toolName)?.let { return JSONObject(it.content) }
+            if (lockedVirtualOnly()) {
+                return JSONObject(errorResult("LOCKED_MAIN_DISPLAY_UNAVAILABLE", "锁屏期间主屏操作需等设备解锁"))
+            }
             return when (val decision = beforeToolExecution(toolName)) {
                 ToolExecutionDecision.Allow -> {
                     guiTools.clearObservation()
